@@ -953,6 +953,30 @@
   flex: 1;
   min-width: 140px;
 }
+/* The Compare tool window's toolbar: always-visible icons under the header, as IDEA's diff toolbar. */
+.compareActions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-0-5);
+  padding: var(--space-1) var(--space-2);
+}
+.compareActionsSeparator {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  background: var(--border);
+}
+.compareActionsSpacer {
+  flex: 1;
+}
+/* Comparison tabs sit in the tool window header next to its title (Terminal's content tabs). */
+.compareTabs {
+  min-width: 0;
+  border: 0;
+  background: none;
+}
 .compareAdded {
   color: var(--vcs-added);
   font-variant-numeric: tabular-nums;

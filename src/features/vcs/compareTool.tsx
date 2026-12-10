@@ -10,11 +10,11 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
-import { Button, Tabs, showContextMenu } from "@/ui";
+import { IconButton, Tabs, Toolbar, showContextMenu } from "@/ui";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
-import { showToolWindow } from "@/workbench/toolwindows/store";
+import { hideToolWindow, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { getFilesFromRevision } from "./logChanges";
@@ -90,7 +90,8 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
       activeId: next.length ? (id === activeId ? next.at(-1)!.id : activeId) : null,
       ...(next.length ? {} : { swapped: false, current: null }),
     });
-    if (!next.length) disposeCompareWindowNow();
+    // The last comparison closed: the view goes with it (its × closes the tool window).
+    if (!next.length) closeCompareWindow();
   },
   close: () => set({ tabs: [], activeId: null, swapped: false, current: null }),
   toggleSwapped: () => set((s) => ({ swapped: !s.swapped })),
@@ -107,6 +108,9 @@ function ensureCompareWindow() {
     anchor: "left",
     order: 2,
     component: CompareToolWindow,
+    // The comparison names the window itself, as IDEA's diff title bar: no separate "Compare" title.
+    headerContent: CompareTabs,
+    tabsReplaceTitle: true,
     useBadge: () => useCompareTool((s) => s.tabs.length || null),
   });
 }
@@ -114,6 +118,12 @@ function ensureCompareWindow() {
 function disposeCompareWindowNow() {
   disposeCompareWindow?.();
   disposeCompareWindow = null;
+}
+
+/** Closes the Compare tool window itself: hide it first, while its registration still places it. */
+function closeCompareWindow() {
+  hideToolWindow("compare");
+  disposeCompareWindowNow();
 }
 
 /** Worktree diff of `rev` in the sidebar's Compare tool window (no dialog). */
@@ -180,19 +190,61 @@ function openComparisonSwaps(
   return swaps;
 }
 
+/**
+ * The open comparisons as the tool window's content tabs, in its header like the Terminal's
+ * sessions (IDEA's tab of the VCS changes view): "Changes between … ×". The last × closes
+ * the window itself.
+ */
+export function CompareTabs() {
+  const tabs = useCompareTool((s) => s.tabs);
+  const activeId = useCompareTool((s) => s.activeId);
+  const activate = useCompareTool((s) => s.activate);
+  const closeTab = useCompareTool((s) => s.closeTab);
+  if (!tabs.length) return null;
+  return (
+    <Tabs
+      variant="compact"
+      className={styles.compareTabs}
+      aria-label="Comparisons"
+      items={tabs.map((tab) => ({
+        id: String(tab.id),
+        label: tab.title,
+        verbatim: true,
+        tooltip: tab.title,
+        closable: true,
+      }))}
+      activeId={activeId === null ? null : String(activeId)}
+      onSelect={(id) => activate(Number(id))}
+      onClose={(id) => closeTab(Number(id))}
+      onContextMenu={(id, e) => {
+        const tab = tabs.find((t) => t.id === Number(id));
+        if (!tab) return;
+        showContextMenu(e, [
+          { id: "close", label: "Close Tab", run: () => closeTab(tab.id) },
+          { id: "closeAll", label: "Close All Tabs", run: () => tabs.forEach((t) => closeTab(t.id)) },
+          {
+            id: "closeOthers",
+            label: "Close Other Tabs",
+            disabled: tabs.length < 2,
+            run: () => tabs.forEach((t) => t.id !== tab.id && closeTab(t.id)),
+          },
+        ]);
+      }}
+    />
+  );
+}
+
 export function CompareToolWindow() {
   const tabs = useCompareTool((s) => s.tabs);
   const activeId = useCompareTool((s) => s.activeId);
   const swapped = useCompareTool((s) => s.swapped);
   const current = useCompareTool((s) => s.current);
-  const activate = useCompareTool((s) => s.activate);
-  const closeTab = useCompareTool((s) => s.closeTab);
   const toggleSwapped = useCompareTool((s) => s.toggleSwapped);
   const select = useCompareTool((s) => s.select);
   const close = useCompareTool((s) => s.close);
   const active = tabs.find((tab) => tab.id === activeId) ?? null;
   const filesRef = useRef<readonly ComparisonFile[]>([]);
-  // Bumped after Get so the list reloads without the files that now match the revision.
+  // Bumped by Refresh and after Get so the list reloads (without the files that now match the revision).
   const [reloads, setReloads] = useState(0);
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     filesRef.current = files;
@@ -215,6 +267,19 @@ export function CompareToolWindow() {
     void openVcsDiff(data).catch((error) =>
       notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
     );
+  };
+  // The selected file with its siblings chained, so F7 walks the comparison as from the tree (IDEA).
+  const showSelectedDiff = () => {
+    if (!current) return;
+    const ordered = filesRef.current;
+    const at = ordered.findIndex((file) => file.root === current.root && file.path === current.path);
+    const items = ordered.map((file) => comparisonDiffData(file, active.from, active.to, swapped));
+    showDiff(at < 0 ? comparisonDiffData(current, active.from, active.to, swapped) : withChain(items, at));
+  };
+  // Re-reads the comparison: the working tree moves on while the list is open.
+  const refresh = () => {
+    select(null);
+    setReloads((n) => n + 1);
   };
   const handleSwapSides = () => {
     const prevSwapped = swapped;
@@ -241,53 +306,32 @@ export function CompareToolWindow() {
       notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
     );
   };
+  // The × of the toolbar closes the whole view, not just the active comparison.
   const handleClose = () => {
     close();
-    disposeCompareWindowNow();
+    closeCompareWindow();
   };
   return (
     <div className={styles.comparisonWindow}>
-      <Tabs
-        variant="compact"
-        aria-label="Comparisons"
-        items={tabs.map((tab) => ({
-          id: String(tab.id),
-          label: tab.title,
-          verbatim: true,
-          tooltip: tab.title,
-          closable: true,
-        }))}
-        activeId={String(active.id)}
-        onSelect={(id) => activate(Number(id))}
-        onClose={(id) => closeTab(Number(id))}
-        onContextMenu={(id, e) => {
-          const tab = tabs.find((t) => t.id === Number(id));
-          if (!tab) return;
-          showContextMenu(e, [
-            { id: "close", label: "Close Tab", run: () => closeTab(tab.id) },
-            { id: "closeAll", label: "Close All Tabs", run: () => tabs.forEach((t) => closeTab(t.id)) },
-            {
-              id: "closeOthers",
-              label: "Close Other Tabs",
-              disabled: tabs.length < 2,
-              run: () => tabs.forEach((t) => t.id !== tab.id && closeTab(t.id)),
-            },
-          ]);
-        }}
-      />
-      <div className={styles.compareToolbar}>
-        <Button size="small" onClick={jumpToSource} disabled={!current || current.kind === "deleted"}>
-          Jump to Source
-        </Button>
+      <Toolbar className={styles.compareActions} aria-label="Comparison actions">
+        <IconButton icon="refresh" title="Refresh" size="small" onClick={refresh} />
+        <span className={styles.compareActionsSeparator} role="separator" aria-orientation="vertical" />
+        <IconButton icon="diff" title="Show Diff" size="small" disabled={!current} onClick={showSelectedDiff} />
+        <IconButton
+          icon="edit"
+          title="Jump to Source"
+          size="small"
+          disabled={!current || current.kind === "deleted"}
+          onClick={jumpToSource}
+        />
         {!active.to && (
-          <Button size="small" onClick={() => void getFile()} disabled={!current}>
-            Get
-          </Button>
+          <IconButton icon="download" title="Get" size="small" disabled={!current} onClick={() => void getFile()} />
         )}
-        <Button size="small" variant={swapped ? "primary" : "secondary"} onClick={handleSwapSides}>
-          Swap Sides
-        </Button>
-      </div>
+        <span className={styles.compareActionsSeparator} role="separator" aria-orientation="vertical" />
+        <IconButton icon="swap-panels" title="Swap Sides" size="small" pressed={swapped} onClick={handleSwapSides} />
+        <span className={styles.compareActionsSpacer} />
+        <IconButton icon="close" title="Close" size="small" onClick={handleClose} />
+      </Toolbar>
       <div className={styles.comparisonWindowBody}>
         <ChangesBetweenDialog
           key={`${active.id}:${reloads}`}

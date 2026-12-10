@@ -1412,10 +1412,13 @@ export function ChangesBetweenDialog({
           </Toolbar>
         )}
         <div className={styles.comparisonWindowBody}>{contents}</div>
-        <div className={styles.comparisonWindowFooter}>
-          <Button onClick={onClose}>Close</Button>
-          {listOnly && diffButton}
-        </div>
+        {/* The Compare tool window's toolbar (listOnly) owns Close and Show Diff. */}
+        {!listOnly && (
+          <div className={styles.comparisonWindowFooter}>
+            <Button onClick={onClose}>Close</Button>
+            {diffButton}
+          </div>
+        )}
       </div>
     );
   }

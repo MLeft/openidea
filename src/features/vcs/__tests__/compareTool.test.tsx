@@ -64,7 +64,7 @@ import {
   showPathComparison,
   type ComparisonFile,
 } from "../operations";
-import { CompareToolWindow, showWorktreeComparison, useCompareTool } from "../compareTool";
+import { CompareTabs, CompareToolWindow, showWorktreeComparison, useCompareTool } from "../compareTool";
 import { registerVcsActions } from "../actions";
 import { combinedDiffInput, diffInput, type DiffData } from "../diffInput";
 import { useVcs } from "../store";
@@ -307,6 +307,16 @@ describe("CompareToolWindow", () => {
     expect(screen.getByRole("button", { name: "Get" })).toBeDisabled();
   });
 
+  it("re-reads the comparison with the toolbar's Refresh", async () => {
+    render(<CompareToolWindow />);
+    await screen.findByText("app.ts");
+    expect(mocks.worktree).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    // The working tree moves on while the list is open (IDEA's diff toolbar).
+    await waitFor(() => expect(mocks.worktree).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("app.ts")).toBeInTheDocument();
+  });
+
   it("keeps the list when Get is cancelled, and has no Get between two revisions", async () => {
     mocks.getFiles.mockResolvedValue(false);
     render(<CompareToolWindow />);
@@ -471,11 +481,19 @@ describe("comparison tabs", () => {
   });
 
   const strip = () => screen.getByRole("tablist", { name: "Comparisons" });
+  // The comparisons' tabs live in the tool window header (its own contribution), the list in its body.
+  const renderTool = () =>
+    render(
+      <>
+        <CompareTabs />
+        <CompareToolWindow />
+      </>,
+    );
 
   it("opens each comparison as its own tab, titled after what is compared", async () => {
     useCompareTool.getState().show({ rev: "main", label: "main" }, { rev: "next", label: "next" });
     useCompareTool.getState().show({ rev: "dev", label: "dev" }, null);
-    render(<CompareToolWindow />);
+    renderTool();
     const tabs = within(strip()).getAllByRole("tab");
     expect(tabs.map((t) => t.textContent)).toEqual([
       "Changes between main and next",
@@ -490,7 +508,7 @@ describe("comparison tabs", () => {
   it("switches between comparisons with their tabs, and closes them individually", async () => {
     useCompareTool.getState().show({ rev: "main", label: "main" }, { rev: "next", label: "next" });
     useCompareTool.getState().show({ rev: "dev", label: "dev" }, null);
-    render(<CompareToolWindow />);
+    renderTool();
     const tabs = () => within(strip()).getAllByRole("tab");
     fireEvent.click(tabs()[0]!);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
@@ -530,7 +548,7 @@ describe("comparison tabs", () => {
   });
 
   it("opens Git Log Compare Versions in the Compare tool window instead of a comparison window", async () => {
-    render(<CompareToolWindow />);
+    renderTool();
     showCompareVersions({ id: "aaa11111zz" } as never, { id: "bbb22222zz" } as never);
     expect(mocks.openComparison).not.toHaveBeenCalled();
     expect(await screen.findByText("app.ts")).toBeInTheDocument();
@@ -539,7 +557,7 @@ describe("comparison tabs", () => {
   });
 
   it("opens Compare with Branch… on a folder in the Compare tool window instead of a comparison window", async () => {
-    render(<CompareToolWindow />);
+    renderTool();
     showPathComparison(["/workspace/client/src"], "main", null);
     expect(mocks.openComparison).not.toHaveBeenCalled();
     expect(await screen.findByText("app.ts")).toBeInTheDocument();
