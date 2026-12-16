@@ -428,6 +428,10 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "32px" },
     ".cm-gutters-after .cm-lineNumbers .cm-gutterElement": { padding: "0 12px 0 8px" },
+    // A mirrored pane's overview lane has its own column on the outer edge, clear of the text and
+    // of the gutters by the divider.
+    "&.cm-diffMirrored .cm-openidea-overview": { right: "auto", left: "0" },
+    "&.cm-diffMirrored.cm-openidea-withOverview .cm-scroller": { marginInlineStart: "var(--cm-overview-width)" },
     ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--fg-secondary)" },
     // Side-by-side panes colour lines by their chunk's type (changedLines) instead of the library's tint.
     "&.cm-merge-a .cm-changedLine, &.cm-merge-b .cm-changedLine": { backgroundColor: "transparent" },
@@ -642,6 +646,9 @@ const lineNumbersAfter: Extension = gutter({
   },
 });
 
+/** The mirrored editor: its gutter on the right, its overview lane on the left (`viewerTheme`). */
+const mirrored: Extension = [lineNumbersAfter, EditorView.editorAttributes.of({ class: "cm-diffMirrored" })];
+
 /**
  * Editing keys and input rules an editable viewer pane shares with the text
  * editor: auto-closing brackets, indent on input and Tab with the file's indent
@@ -681,7 +688,7 @@ export function viewerBase(opts: {
   fontZoom?: number;
 }): Extension[] {
   return [
-    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
+    opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? mirrored : lineNumbers(),
     viewerEditorLook(),
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     fontZoomField.init(() => opts.fontZoom ?? 0),
@@ -701,7 +708,7 @@ export function viewerBase(opts: {
     // Add Selection for Next Occurrence, Clone Caret: several carets, as in the editor.
     EditorState.allowMultipleSelections.of(true),
     occurrenceSearch,
-    richTextCopyExtension(false),
+    richTextCopyExtension(editorPrefs().general.richTextCopy),
     // Non-editable revision panes still need keyboard selection and copy.
     opts.readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
   ];

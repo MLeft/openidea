@@ -461,12 +461,113 @@ describe("php (PHPUnit)", () => {
     expect(detectRunTargets(src, "src/Calc.php")).toEqual([]);
   });
 
+  it("keeps test markers on final public methods and off the following helpers", () => {
+    const source = [
+      "<?php",
+      "class CalcTest {",
+      "    #[Test]",
+      "    final public function adds() {}",
+      "    public function helper() {}",
+      "    /** @test */",
+      "    public final function subtracts() {}",
+      "    static final public function testMultiply()",
+      "    {",
+      "    }",
+      "    #[\\PHPUnit\\Framework\\Attributes\\Test]",
+      "    public static final function divides() {}",
+      "    #[Test]",
+      "    final protected function hidden() {}",
+      "    public function other() {}",
+      "    /** @test */",
+      "    static private function testPrivate() {}",
+      "    public function another() {}",
+      "    #[Test]",
+      "    final function implicit() {}",
+      "    public function afterImplicit() {}",
+      "    /** @test */",
+      "    final const RATE = 1;",
+      "    public function afterConstant() {}",
+      "}",
+    ].join("\r\n");
+    const rel = "tests/CalcTest.php";
+    const targets = detectRunTargets(source, rel);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "CalcTest"],
+      [3, "test", "CalcTest/adds"],
+      [6, "test", "CalcTest/subtracts"],
+      [7, "test", "CalcTest/testMultiply"],
+      [11, "test", "CalcTest/divides"],
+    ]);
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const run = targetConfig(targets[1]!, rel, [phpunit], source);
+    expect(run?.args).toEqual(["--filter", "/(CalcTest::adds( with data set .*)?)$/", rel]);
+  });
+
+  it("runs uppercase #[Test] methods even when the method shares the class name", () => {
+    const source = [
+      "<?php",
+      "class OrderTest extends TestCase {",
+      "    #[Test]",
+      "    public function Adds() {}",
+      "    #[Test]",
+      "    public function OrderTest() {}",
+      "}",
+    ].join("\n");
+    const rel = "tests/OrderTest.php";
+    const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
+    const [suite, method, sameName] = detectRunTargets(source, rel);
+    expect(targetConfig(suite!, rel, [phpunit], source)?.args).toEqual(["--filter", "/(OrderTest::.*)$/", rel]);
+    expect(targetConfig(method!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::Adds( with data set .*)?)$/",
+      rel,
+    ]);
+    expect(targetConfig(sameName!, rel, [phpunit], source)?.args).toEqual([
+      "--filter",
+      "/(OrderTest::OrderTest( with data set .*)?)$/",
+      rel,
+    ]);
+  });
+
   it("runs a method with --filter ahead of the file", () => {
     const phpunit = cfg({ id: "phpunit", kind: "phpunit", command: "vendor/bin/phpunit" });
     const target = detectRunTargets(src, "tests/CalcTest.php")[1]!;
     const run = targetConfig(target, "tests/CalcTest.php", [phpunit], src);
     expect(run?.args).toEqual(["--filter", "/(CalcTest::testAdd( with data set .*)?)$/", "tests/CalcTest.php"]);
     expect(run?.command).toBe("vendor/bin/phpunit");
+  });
+
+  it("keeps PHPUnit option values when selecting a file or replacing its filter", () => {
+    const rel = "tests/CalcTest.php";
+    const options = [
+      "vendor/bin/phpunit",
+      "-d",
+      "memory_limit=512M",
+      "--coverage-html=build/html",
+      "--log-junit",
+      "my report.xml",
+    ];
+    const phpunit = cfg({
+      id: "phpunit",
+      kind: "phpunit",
+      command: "php",
+      args: [...options, "--filter", "old", "--coverage-text", "tests"],
+    });
+    expect(testConfigFor(rel, [phpunit], undefined, src)?.args).toEqual([
+      ...options,
+      "--filter",
+      "old",
+      "--coverage-text",
+      rel,
+    ]);
+    const method = detectRunTargets(src, rel)[1]!;
+    expect(targetConfig(method, rel, [phpunit], src)?.args).toEqual([
+      ...options,
+      "--coverage-text",
+      "--filter",
+      "/(CalcTest::testAdd( with data set .*)?)$/",
+      rel,
+    ]);
   });
 });
 
@@ -530,6 +631,110 @@ describe("php (Pest)", () => {
     ]);
     expect(run(18)?.args[1]).toBe("/::it doubles( with data set .*)?$/");
     expect(run(18)?.command).toBe("vendor/bin/pest");
+  });
+
+  it("runs a named architecture test under its describe block", () => {
+    const file = "tests/ArchTest.php";
+    const source = [
+      "<?php",
+      "describe('shipping', function () {",
+      "    arch('objects [final]')",
+      "        ->expect([Parcel::class, Tariff::class])",
+      "        ->toBeFinal();",
+      "});",
+    ].join("\r\n");
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([
+      [1, "suite", "shipping"],
+      [2, "test", "shipping/objects [final]"],
+    ]);
+    expect(targetConfig(targets[1]!, file, [pest], source)?.args).toEqual([
+      "--filter",
+      "/::`shipping` → objects \\[final\\]( with data set .*)?$/",
+      file,
+    ]);
+  });
+
+  it("keeps a split arch call on its first line and skips comments and computed names", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "arch('disabled');",
+      "*/",
+      "arch()->expect(Parcel::class)->toBeFinal();",
+      "arch($description);",
+      "arch('objects ' . $suffix);",
+      'arch("rules for $model");',
+      "$policy->arch('method');",
+      "// arch('disabled');",
+      "arch",
+      "(",
+      '    "objects are final",',
+      "    function () { expect(Parcel::class)->toBeFinal(); },",
+      ");",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([[10, "test", "objects are final"]]);
+    expect(detectRunTargets(source, "src/Rules.php")).toEqual([]);
+  });
+
+  it("ignores a commented describe and comments around the arch description", () => {
+    const source = [
+      "<?php",
+      "/*",
+      "describe('inactive', function () {",
+      "*/",
+      "    arch /* rule */ (",
+      "        # Description",
+      "        'active /* rule */' /* note */",
+      "    )->expect(Parcel::class)->toBeFinal();",
+    ].join("\r\n");
+    const file = "tests/ArchTest.php";
+    const targets = detectRunTargets(source, file);
+    expect(pick(targets)).toEqual([[4, "test", "active /* rule */"]]);
+    expect(targetConfig(targets[0]!, file, [pest], source)?.args[1]).toBe(
+      "/::active \\/\\* rule \\*\\/( with data set .*)?$/",
+    );
+  });
+
+  it("skips PHP document strings without losing the tests that follow them", () => {
+    const source = [
+      "<?php",
+      "$example = <<<'EXAMPLE'",
+      "    EXAMPLE_more",
+      "    describe('inactive', function () {",
+      "    arch('example');",
+      "    EXAMPLE;",
+      "arch('after nowdoc');",
+      '$help = <<<"TEXT"',
+      "Don't remove the object",
+      "TEXT;",
+      "arch('after heredoc');",
+      "$body = <<<RULE",
+      '    "',
+      "    arch('sample');",
+      "    RULE;",
+      "arch('visible');",
+    ].join("\r\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [6, "test", "after nowdoc"],
+      [10, "test", "after heredoc"],
+      [15, "test", "visible"],
+    ]);
+  });
+
+  it("uses literal escapes but skips names that need PHP string evaluation", () => {
+    const source = [
+      "<?php",
+      'arch("a\\tb");',
+      'arch("hex\\x20escape");',
+      'arch("unicode\\u{20}escape");',
+      'arch("keeps \\"quotes\\", \\$ and \\\\t");',
+      "arch('a\\tb');",
+    ].join("\n");
+    expect(pick(detectRunTargets(source, "tests/ArchTest.php"))).toEqual([
+      [4, "test", 'keeps "quotes", $ and \\t'],
+      [5, "test", "a\\tb"],
+    ]);
   });
 
   it("runs every test of a describe block", () => {

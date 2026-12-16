@@ -121,6 +121,50 @@ fn attach_client(home: &Path, server_home: &Path, attach_arg: &str, idle_seconds
     (peer, client)
 }
 
+#[tokio::test]
+async fn a_client_that_stops_reading_cannot_block_another_open_or_stay_after_stdin_eof() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, BufReader};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let root = home.join("demo");
+    std::fs::create_dir(&root).unwrap();
+    let server_home = home.join("s");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&server_home).unwrap().socket);
+    let mut slow = tokio::process::Command::new(SERVER)
+        .args(["--attach", "~/demo"])
+        .envs(server_env(home, &server_home, 60))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = slow.stdin.take().unwrap();
+    let mut output = BufReader::new(slow.stdout.take().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":"slow"}});
+        ide_jsonrpc::framing::write_message(&mut input, init.to_string().as_bytes()).await.unwrap();
+        ide_jsonrpc::framing::read_message(&mut output).await.unwrap().unwrap();
+        // The echoed string id fills both the stdout pipe and the daemon socket.
+        let large = json!({"jsonrpc":"2.0","id":"x".repeat(2 * 1024 * 1024),"method":"commands"});
+        ide_jsonrpc::framing::write_message(&mut input, large.to_string().as_bytes()).await.unwrap();
+        output.read_u8().await.unwrap();
+    })
+    .await
+    .expect("the first reply never started");
+
+    let (other, _) = attach_client(home, &server_home, "~/demo", 60);
+    initialize(&other).await;
+    let project = invoke(&other, "open_project", json!({"path":root})).await.unwrap();
+    assert_eq!(project["name"], "demo");
+    drop(input);
+    let status =
+        tokio::time::timeout(Duration::from_secs(4), slow.wait()).await.expect("attach ignored stdin EOF").unwrap();
+    assert!(status.success());
+    shutdown(&other).await;
+}
+
 async fn ssh_server(home: &Path, server_home: &Path, project: &Path) -> Arc<ide_ssh::Session> {
     use ide_core::remote_settings::{SshAuth, SshConfiguration};
     use ide_ssh::{SshFiles, SshManager};
@@ -1244,6 +1288,46 @@ async fn a_background_ssh_attach_can_allow_a_phone_without_opening_a_project() {
     let (cleanup, _) = ssh_attach(&ssh, "openidea-test-attach").await;
     initialize(&cleanup).await;
     shutdown(&cleanup).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_pairs_with_the_remote_host_without_a_desktop_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let base = home.join("server");
+    let _guard = DaemonGuard(ide_host::daemon::host_paths(&base).unwrap().socket);
+    let mut env = server_env(&home, &base, 1).to_vec();
+    env.push(("OPENIDEA_PAIR_LOOPBACK".into(), "1".into()));
+    let args = vec!["--attach".to_owned(), "~".to_owned()];
+    let desktop = Peer::spawn(SERVER, &args, &home, &env, Arc::new(Client::default()), Box::new(|_| {})).unwrap();
+    initialize_as(&desktop, "laptop.main").await;
+    let pairing = invoke(&desktop, "pair_mobile_start", json!({})).await.unwrap();
+    assert!(pairing["qrSvg"].as_str().unwrap().contains("<svg"));
+    let ticket = ide_pair::Ticket::decode(pairing["ticket"].as_str().unwrap()).unwrap();
+    let endpoint = ide_pair::bind_local(false).await;
+    let device = endpoint.id().to_string();
+    let (_link, _, send, recv) =
+        ide_pair::connect(&endpoint, ticket.addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    let window = format!("{}main", ide_pair::scope_for(&device));
+    assert!(invoke_in(&phone, &window, "pair_mobile_start", json!({})).await.is_err());
+    let result = invoke(&desktop, "pair_result", json!({ "requestId": pairing["requestId"] })).await.unwrap();
+    assert_eq!(result["id"], device);
+    assert_eq!(invoke(&desktop, "pair_devices", json!({})).await.unwrap()[0]["role"], "mobile");
+    desktop.kill();
+    desktop.exited().await;
+    phone.kill();
+    let (_link, _, send, recv) = ide_pair::connect(&endpoint, ticket.addr, "Pixel", None).await.unwrap();
+    let phone = Peer::connect(recv, send, Arc::new(Client::default()));
+    initialize(&phone).await;
+    assert_eq!(invoke_in(&phone, &window, "recent_projects", json!({})).await.unwrap(), json!([]));
+    let (back, _) = attach_client(&home, &base, "~", 1);
+    initialize_as(&back, "laptop.main").await;
+    assert_eq!(invoke(&back, "phone_revoke", json!({ "device": device })).await.unwrap(), json!(true));
+    tokio::time::timeout(Duration::from_secs(5), phone.closed()).await.unwrap();
+    endpoint.close().await;
+    shutdown(&back).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
