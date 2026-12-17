@@ -120,6 +120,7 @@ import {
   isWorktree,
   loadSide,
   loadSideMode,
+  isReviewDiff,
   oneSided,
   openDiff,
   readDiffSide,
@@ -2465,7 +2466,7 @@ function TwoPaneDiff({
                 onClick={() => void showInExternalTool()}
               />
             )}
-            {getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
+            {!isReviewDiff(data) && getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
               <IconButton
                 icon="external-link"
                 title="Show Diff in New Window"
